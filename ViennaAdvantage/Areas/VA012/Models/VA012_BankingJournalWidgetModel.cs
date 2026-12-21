@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Data.SqlClient;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -21,7 +22,14 @@ namespace VA012.Models
 
         public int GetBankStatementFormID(Ctx ctx, string formName)
         {
-            int FormID = Util.GetValueOfInt(DB.ExecuteScalar($"SELECT AD_Form_ID FROM AD_Form WHERE Name = {GlobalVariable.TO_STRING(formName)}"));
+            string sql = "SELECT AD_Form_ID FROM AD_Form WHERE Name = @FormName";
+
+            SqlParameter[] parameters = new SqlParameter[]
+            {
+        new SqlParameter("@FormName", formName)
+            };
+
+            int FormID = Util.GetValueOfInt(DB.ExecuteScalar(sql, parameters, null));
             return FormID;
         }
 
@@ -126,10 +134,10 @@ namespace VA012.Models
                 {
                     object classInstance = Activator.CreateInstance(type);
                     ParameterInfo[] parameters = methodInfo.GetParameters();
-                    if (parameters.Length == 12)
+                    if (parameters.Length == 13)
                     {
                         object[] parametersArray = new object[] { CurrrentPage, folderId,  Window_ID,  record_ID,  isAdvancedSearch,  isRecursive,  isSubscribeDoc,  folType,
-                        ctx,  pageSize,  AD_Table_ID ,  orderBy};
+                        ctx,  pageSize,  AD_Table_ID ,  orderBy, ""};
                         result = methodInfo.Invoke(classInstance, parametersArray);
                     }
                 }

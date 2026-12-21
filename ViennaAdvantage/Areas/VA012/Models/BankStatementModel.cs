@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.SqlClient;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Web;
@@ -568,6 +570,7 @@ namespace VA012.Models
     /// </summary>
     public class StatementOperations
     {
+        private static VLogger _log = VLogger.GetVLogger(typeof(StatementOperations).FullName);
         //bool _isPaymentFromCash = false;
         /// <summary>
         /// Create or Update the Payment. BankStatement and BankStatement Line
@@ -1187,16 +1190,22 @@ namespace VA012.Models
 
                 //_bankStatementLine.SetVA012_IsUseNextTime(_formData[0]._chkUseNextTime);
                 _bankStatementLine.SetVA012_VoucherType(_formData[0]._cmbVoucherMatch);
-                if (_formData[0]._cmbContraType != "0" && _formData[0]._cmbContraType != "")
+                //Contra type belongs to Contra only; any other voucher/match type clears it
+                if (_formData[0]._cmbVoucherMatch == "C" && _formData[0]._cmbContraType != "0" && !string.IsNullOrEmpty(_formData[0]._cmbContraType))
                 {
                     _bankStatementLine.SetVA012_ContraType(_formData[0]._cmbContraType);
+                }
+                else
+                {
+                    _bankStatementLine.SetVA012_ContraType(null);
                 }
                 if (_formData[0]._cmbDifferenceType != "0" && _formData[0]._cmbDifferenceType != "")
                 {
                     _bankStatementLine.SetVA012_DifferenceType(_formData[0]._cmbDifferenceType);
                 }
 
-                if (_formData[0]._cmbCashBook > 0)
+                //Cash book is a Contra (Cash to Bank) value only
+                if (_formData[0]._cmbCashBook > 0 && _formData[0]._cmbVoucherMatch == "C")
                 {
                     _bankStatementLine.SetC_CashBook_ID(_formData[0]._cmbCashBook);
 
@@ -1432,7 +1441,7 @@ namespace VA012.Models
         {
             List<ChargeProp> _list = new List<ChargeProp>();
             ChargeProp obj = null;
-            //Bug639--  Get charge Name AS  Value_Name         
+            //Bug639--  Get charge Name AS  Value_Name  
             string _sql = "SELECT Value ||'_' ||Name AS Name, C_Charge_ID FROM C_Charge WHERE IsActive='Y' AND AD_Org_ID IN (0," + ctx.GetAD_Org_ID() + ")";
             if (!string.IsNullOrEmpty(voucherType) && !voucherType.Equals("C"))
             {
@@ -1448,6 +1457,7 @@ namespace VA012.Models
             _sql = MRole.GetDefault(ctx).AddAccessSQL(_sql, "C_Charge", MRole.SQL_FULLYQUALIFIED, MRole.SQL_RO);
 
             DataSet _ds = DB.ExecuteDataset(_sql, null, null);
+
             if (_ds != null && _ds.Tables[0].Rows.Count > 0)
             {
                 for (int i = 0; i < _ds.Tables[0].Rows.Count; i++)
@@ -1785,7 +1795,6 @@ namespace VA012.Models
             Dictionary<String, Object> _list = new Dictionary<String, Object>();
             //corrected Query to fetch the Organization ID
             int _org_ID = Util.GetValueOfInt(DB.ExecuteScalar("SELECT AD_Org_ID FROM C_BankAccount WHERE C_BANKACCOUNT_ID=" + _accountId, null, null));
-
             //string _query = "SELECT pay.C_InvoicePaySchedule_ID, pay.DueAmt, inv.C_Currency_ID  FROM C_Invoice inv INNER JOIN C_InvoicePaySchedule pay ON inv.C_Invoice_ID=pay.C_Invoice_ID WHERE" +
             //    " pay.IsActive = 'Y' AND C_InvoicePaySchedule_ID IN (" + schedules + ")";
             if (!string.IsNullOrEmpty(schedules))
@@ -2169,92 +2178,105 @@ namespace VA012.Models
         /// <returns></returns>
         public List<ConcileStatement> LoadConciledOrUnConciledStatements(Ctx ctx, int cmbBankAccount, string txtSearch, int currencyID, bool _searchRequest)
         {
-            //TableNames are Case Sensitive when Applied a MRole
             string _sqlCon = @"SELECT NVL(ROUND(SUM( 
-             CASE 
-             WHEN (BSL.C_PAYMENT_ID IS NOT NULL OR BSL.C_CHARGE_ID IS NOT NULL OR BSL.C_CASHLINE_ID IS NOT NULL) 
-             THEN ( 
-             CASE 
-             WHEN ( BSL.C_CURRENCY_ID != BCURR.C_CURRENCY_ID) 
-             THEN BSL.StmtAmt * ( 
-              CASE 
-             WHEN CCR.MULTIPLYRATE IS NOT NULL 
-             THEN CCR.MULTIPLYRATE 
-              ELSE CCR1.DIVIDERATE 
-              END) 
-             ELSE BSL.StmtAmt 
-             END) 
-             END),NVL(CURR.StdPrecision,2)),0) AS RECONCILED, 
-             NVL(ROUND(SUM( 
-             CASE 
-             WHEN (BSL.C_PAYMENT_ID IS NULL AND BSL.C_CHARGE_ID IS NULL AND  BSL.C_CASHLINE_ID IS NULL) 
-             THEN ( 
-             CASE 
-             WHEN ( BSL.C_CURRENCY_ID != BCURR.C_CURRENCY_ID) 
-             THEN BSL.StmtAmt * ( 
-             CASE  
-              WHEN CCR.MULTIPLYRATE IS NOT NULL 
-             THEN CCR.MULTIPLYRATE 
-              ELSE CCR1.DIVIDERATE 
-              END) 
-             ELSE BSL.StmtAmt 
-             END) 
-             END),NVL(CURR.StdPrecision,2)),0) AS UNRECONCILED,BCURR.ISO_CODE AS BASECURRENCY 
-              FROM C_BankStatementLine BSL 
-               INNER JOIN C_BankStatement BS 
-              ON (BS.C_BANKSTATEMENT_ID=BSL.C_BANKSTATEMENT_ID)
-              LEFT JOIN C_BPartner BP
-              ON (BSL.C_BPARTNER_ID=BP.C_BPARTNER_ID)
-              LEFT JOIN C_Currency CURR 
-              ON (BSL.C_CURRENCY_ID=CURR.C_CURRENCY_ID)             
-             INNER JOIN AD_ClientInfo CINFO  
-             ON (CINFO.AD_CLIENT_ID = BSL.AD_CLIENT_ID) 
-             INNER JOIN C_AcctSchema AC 
-             ON (AC.C_ACCTSCHEMA_ID = CINFO.C_ACCTSCHEMA1_ID)
-             LEFT JOIN C_Currency BCURR
-             ON (" + currencyID + @" = BCURR.C_CURRENCY_ID)
-             LEFT JOIN C_Conversion_Rate CCR 
-             ON ((CCR.C_CURRENCY_ID   = BSL.C_CURRENCY_ID) 
-             AND CCR.ISACTIVE ='Y' 
-             AND (CCR.C_CURRENCY_TO_ID=" + currencyID + @") AND (CCR.AD_CLIENT_ID =BSL.AD_CLIENT_ID)
-             AND (CCR.AD_ORG_ID IN (BSL.AD_ORG_ID,0))
-             AND (SYSDATE BETWEEN CCR.VALIDFROM AND CCR.VALIDTO))
-             
-             LEFT JOIN C_Conversion_Rate CCR1
-             ON ((CCR1.C_CURRENCY_ID   = " + currencyID + @") AND (CCR1.C_CURRENCY_TO_ID=BSL.C_CURRENCY_ID)
-             AND (CCR1.ISACTIVE        = 'Y')
-             AND (CCR1.AD_CLIENT_ID    = BSL.AD_CLIENT_ID )
-             AND (CCR1.AD_ORG_ID      IN (BSL.AD_ORG_ID,0))
-             AND (SYSDATE BETWEEN CCR1.VALIDFROM AND CCR1.VALIDTO)) 
-             WHERE BS.ISACTIVE='Y' AND BS.C_BANKACCOUNT_ID= " + cmbBankAccount + " AND BS.DOCSTATUS !='VO' AND BS.AD_CLIENT_ID=" + ctx.GetAD_Client_ID();
+     CASE 
+     WHEN (BSL.C_PAYMENT_ID IS NOT NULL OR BSL.C_CHARGE_ID IS NOT NULL OR BSL.C_CASHLINE_ID IS NOT NULL) 
+     THEN ( 
+     CASE 
+     WHEN ( BSL.C_CURRENCY_ID != BCURR.C_CURRENCY_ID) 
+     THEN BSL.StmtAmt * ( 
+      CASE 
+     WHEN CCR.MULTIPLYRATE IS NOT NULL 
+     THEN CCR.MULTIPLYRATE 
+      ELSE CCR1.DIVIDERATE 
+      END) 
+     ELSE BSL.StmtAmt 
+     END) 
+     END),NVL(CURR.StdPrecision,2)),0) AS RECONCILED, 
+     NVL(ROUND(SUM( 
+     CASE 
+     WHEN (BSL.C_PAYMENT_ID IS NULL AND BSL.C_CHARGE_ID IS NULL AND  BSL.C_CASHLINE_ID IS NULL) 
+     THEN ( 
+     CASE 
+     WHEN ( BSL.C_CURRENCY_ID != BCURR.C_CURRENCY_ID) 
+     THEN BSL.StmtAmt * ( 
+     CASE  
+      WHEN CCR.MULTIPLYRATE IS NOT NULL 
+     THEN CCR.MULTIPLYRATE 
+      ELSE CCR1.DIVIDERATE 
+      END) 
+     ELSE BSL.StmtAmt 
+     END) 
+     END),NVL(CURR.StdPrecision,2)),0) AS UNRECONCILED,BCURR.ISO_CODE AS BASECURRENCY 
+      FROM C_BankStatementLine BSL 
+       INNER JOIN C_BankStatement BS 
+      ON (BS.C_BANKSTATEMENT_ID=BSL.C_BANKSTATEMENT_ID)
+      LEFT JOIN C_BPartner BP
+      ON (BSL.C_BPARTNER_ID=BP.C_BPARTNER_ID)
+      LEFT JOIN C_Currency CURR 
+      ON (BSL.C_CURRENCY_ID=CURR.C_CURRENCY_ID)             
+     INNER JOIN AD_ClientInfo CINFO  
+     ON (CINFO.AD_CLIENT_ID = BSL.AD_CLIENT_ID) 
+     INNER JOIN C_AcctSchema AC 
+     ON (AC.C_ACCTSCHEMA_ID = CINFO.C_ACCTSCHEMA1_ID)
+     LEFT JOIN C_Currency BCURR
+     ON (" + currencyID + @" = BCURR.C_CURRENCY_ID)
+     LEFT JOIN C_Conversion_Rate CCR 
+     ON ((CCR.C_CURRENCY_ID   = BSL.C_CURRENCY_ID) 
+     AND CCR.ISACTIVE ='Y' 
+     AND (CCR.C_CURRENCY_TO_ID=" + currencyID + @") AND (CCR.AD_CLIENT_ID =BSL.AD_CLIENT_ID)
+     AND (CCR.AD_ORG_ID IN (BSL.AD_ORG_ID,0))
+     AND (SYSDATE BETWEEN CCR.VALIDFROM AND CCR.VALIDTO))
+     
+     LEFT JOIN C_Conversion_Rate CCR1
+     ON ((CCR1.C_CURRENCY_ID   = " + currencyID + @") AND (CCR1.C_CURRENCY_TO_ID=BSL.C_CURRENCY_ID)
+     AND (CCR1.ISACTIVE        = 'Y')
+     AND (CCR1.AD_CLIENT_ID    = BSL.AD_CLIENT_ID )
+     AND (CCR1.AD_ORG_ID      IN (BSL.AD_ORG_ID,0))
+     AND (SYSDATE BETWEEN CCR1.VALIDFROM AND CCR1.VALIDTO)) 
+     WHERE BS.ISACTIVE='Y' AND BS.C_BANKACCOUNT_ID= " + cmbBankAccount + " AND BS.DOCSTATUS !='VO' AND BS.AD_CLIENT_ID=" + ctx.GetAD_Client_ID();
 
             if (cmbBankAccount > 0)
             {
                 _sqlCon += " AND BS.AD_ORG_ID = (SELECT AD_Org_ID FROM C_BankAccount WHERE IsActive = 'Y' AND C_BankAccount_ID = " + cmbBankAccount + ")";
             }
 
+            // ✅ only string parameterized
+            List<SqlParameter> param = new List<SqlParameter>();
+
             if (_searchRequest)
             {
                 Decimal result;
 
-                _sqlCon += " AND (UPPER(BP.NAME) LIKE UPPER('%" + txtSearch + "%')"
-                    + " OR UPPER(BSL.DESCRIPTION) LIKE UPPER('%" + txtSearch + "%')"
-                    + " OR UPPER(BS.NAME) LIKE UPPER('%" + txtSearch + "%')"
-                    + " OR UPPER(BSL.TRXNO) LIKE UPPER('%" + txtSearch + "%')";
-                //VIS_427 Checked if search value is number/Decimal then only added these field for searching
+                //ODP.NET binds by position (BindByName is not set), so every placeholder needs its own parameter
+                _sqlCon += @" AND (UPPER(BP.NAME) LIKE UPPER(@search1)
+                    OR UPPER(BSL.DESCRIPTION) LIKE UPPER(@search2)
+                    OR UPPER(BS.NAME) LIKE UPPER(@search3)
+                    OR UPPER(BSL.TRXNO) LIKE UPPER(@search4)";
+
+                string _like = "%" + txtSearch + "%";
+                param.Add(new SqlParameter("@search1", _like));
+                param.Add(new SqlParameter("@search2", _like));
+                param.Add(new SqlParameter("@search3", _like));
+                param.Add(new SqlParameter("@search4", _like));
+
                 if (decimal.TryParse(txtSearch, out result))
                 {
-                    _sqlCon += " OR BSL.StmtAmt=" + Util.GetValueOfDecimal(txtSearch) + ""
-                    + " OR BSL.TrxAmt=" + Util.GetValueOfDecimal(txtSearch) + "";
+                    _sqlCon += " OR BSL.StmtAmt=" + Util.GetValueOfDecimal(txtSearch) +
+                               " OR BSL.TrxAmt=" + Util.GetValueOfDecimal(txtSearch);
                 }
+
                 _sqlCon += ")";
             }
+
             _sqlCon += " GROUP BY BCURR.ISO_CODE ,NVL(CURR.StdPrecision,2)";
-            //Applied a MRole Check
+
+            // (same as your original, no force change)
             _sqlCon.Replace(_sqlCon.ToString(), MRole.GetDefault(ctx).AddAccessSQL(_sqlCon.ToString(), "BSL", MRole.SQL_FULLYQUALIFIED, MRole.SQL_RO));
-            DataSet _ds = DB.ExecuteDataset(_sqlCon, null, null);
+
+            DataSet _ds = DB.ExecuteDataset(_sqlCon, param.ToArray(), null);
+
             List<ConcileStatement> _statements = new List<ConcileStatement>();
-            //ConcileStatement conOrunconcile = new ConcileStatement();
             ConcileStatement conOrunconcile = null;
 
             if (_ds != null && _ds.Tables[0].Rows.Count > 0)
@@ -2308,9 +2330,19 @@ namespace VA012.Models
                 statementDetail._reconciled = false;
             }
 
+            /*A payment, invoice schedule or prepay order dropped onto an unreconciled line: the dropped document decides
+             the line values, not a charge or voucher type saved on the line (the statement import saves a line with a
+             charge as Voucher)*/
+            bool _docDropped = payment_ID != 0 && !statementDetail._reconciled
+                && (_trxType.Equals("PY") || _trxType.Equals("IS") || _trxType.Equals("PO"));
+
             if (_bankStatementLine.GetC_Charge_ID() > 0)
             {
                 chrg = new MCharge(ctx, _bankStatementLine.GetC_Charge_ID(), null);
+            }
+
+            if (_bankStatementLine.GetC_Charge_ID() > 0 && !_docDropped)
+            {
                 statementDetail._txtTrxAmt = _bankStatementLine.GetTrxAmt();
 
                 if (statementDetail._txtAmount != statementDetail._txtTrxAmt)
@@ -2556,6 +2588,13 @@ namespace VA012.Models
             statementDetail._cmbContraType = _bankStatementLine.GetVA012_ContraType();
 
             statementDetail._cmbCashBook = _bankStatementLine.GetC_CashBook_ID();
+            //dropped payment / invoice schedule / prepay order: always Payment match, no contra values
+            if (_docDropped)
+            {
+                statementDetail._cmbVoucherMatch = "M";
+                statementDetail._cmbContraType = "";
+                statementDetail._cmbCashBook = 0;
+            }
             MBankStatement _bankStatement = new MBankStatement(ctx, _bankStatementLine.GetC_BankStatement_ID(), null);
             statementDetail._txtStatementNo = _bankStatement.GetName();
             //When bankStatementLine have C_CashLine_ID then the value set to _ctrlCashLine
@@ -2569,6 +2608,14 @@ namespace VA012.Models
                 statementDetail._txtVoucherNo = statementDetail._trxno;
             }
             statementDetail._txtDifference = Math.Abs(statementDetail._txtTrxAmt) - Math.Abs(statementDetail._txtAmount);
+            //dropped document with no difference: the charge saved on the line (e.g. by the import) does not apply
+            if (_docDropped && statementDetail._txtDifference == 0)
+            {
+                statementDetail._cmbCharge = 0;
+                statementDetail._txtCharge = "";
+                statementDetail._cmbTaxRate = 0;
+                statementDetail._txtTaxAmount = 0;
+            }
             //either Payment or Prepay Order or Contra by default diffrenceType select as Charge
             if (statementDetail._txtDifference != 0 && payment_ID != 0 && (_trxType.Equals("PY") || _trxType.Equals("PO") || _trxType.Equals("CO")))
             {
@@ -2795,6 +2842,9 @@ namespace VA012.Models
             int status = 1;
             List<UnMatchResponse> _lstObj = new List<UnMatchResponse>();
             UnMatchResponse _unObj = new UnMatchResponse();
+            // VA012: skip per-line header UPDATEs in MBankStatementLine.AfterSave; headers are recalculated once in finally
+            IDisposable _headerSuspend = StatementHeaderSync.Suspend(ctx);
+            Dictionary<int, MBankStatement> _headerCache = new Dictionary<int, MBankStatement>();
             try
             {
                 string[] _statementLinesListArray = _statementLinesList.Split(',');
@@ -2820,7 +2870,13 @@ namespace VA012.Models
                             }
                         }
                         //replaced null with Transation
-                        MBankStatement _objSt = new MBankStatement(ctx, _obj.GetC_BankStatement_ID(), trx);
+                        // VA012: statement header is only read here - load each header once per call, not once per line
+                        MBankStatement _objSt;
+                        if (!_headerCache.TryGetValue(_obj.GetC_BankStatement_ID(), out _objSt))
+                        {
+                            _objSt = new MBankStatement(ctx, _obj.GetC_BankStatement_ID(), trx);
+                            _headerCache[_obj.GetC_BankStatement_ID()] = _objSt;
+                        }
                         if (_objSt.GetDocStatus() == "CO")
                         {
                             status = 0;
@@ -2951,6 +3007,11 @@ namespace VA012.Models
                 trx.Close();
                 trx = null;
                 return _lstObj;
+            }
+            finally
+            {
+                _headerSuspend.Dispose();
+                StatementHeaderSync.Recalculate(_headerCache.Keys.ToList());
             }
             if (status == 1)
             {
@@ -3540,7 +3601,7 @@ namespace VA012.Models
         public int LoadStatementsPages(Ctx ctx, int _cmbBankAccount, int _statementPageNo, int _PAGESIZE, bool _SEARCHREQUEST, string _txtSearch)
         {
             string _sql = "";
-            //fetch the record count according to the BankAccount_Organization
+
             int _bankOrg_ID = Util.GetValueOfInt(DB.ExecuteScalar("SELECT AD_Org_ID FROM C_BankAccount WHERE C_BANKACCOUNT_ID=" + _cmbBankAccount));
 
             _sql = "SELECT COUNT(*) AS Records "
@@ -3549,52 +3610,60 @@ namespace VA012.Models
                + " ON (BS.C_BANKSTATEMENT_ID=BSL.C_BANKSTATEMENT_ID) "
                + " LEFT JOIN C_Invoice INV "
                + " ON (BSL.C_INVOICE_ID = INV.C_INVOICE_ID) "
-               + "  LEFT JOIN C_BPartner BP "
-               + "  ON (BSL.C_BPARTNER_ID =BP.C_BPARTNER_ID) "
+               + " LEFT JOIN C_BPartner BP "
+               + " ON (BSL.C_BPARTNER_ID =BP.C_BPARTNER_ID) "
                + " LEFT JOIN C_Charge CHRG "
                + " ON (BSL.C_CHARGE_ID=CHRG.C_CHARGE_ID) "
-              //+ " LEFT JOIN AD_IMAGE IMG "
-              //+ " ON BP.PIC=IMG.AD_IMAGE_ID "
-              + "  LEFT JOIN C_BP_Group BPG "
-              + " ON (BP.C_BP_GROUP_ID=BPG.C_BP_GROUP_ID) "
-              + "  LEFT JOIN C_Currency CURR "
-              + "  ON (BSL.C_CURRENCY_ID=CURR.C_CURRENCY_ID) "
-                + " INNER JOIN AD_ClientInfo CINFO  "
-                + " ON (CINFO.AD_CLIENT_ID =BSL.AD_CLIENT_ID)  "
-                + " INNER JOIN C_AcctSchema AC  "
-                + " ON (AC.C_ACCTSCHEMA_ID =CINFO.C_ACCTSCHEMA1_ID)  "
-                + " LEFT JOIN C_Currency BCURR  "
-                + " ON (AC.C_CURRENCY_ID =BCURR.C_CURRENCY_ID)  "
+               + " LEFT JOIN C_BP_Group BPG "
+               + " ON (BP.C_BP_GROUP_ID=BPG.C_BP_GROUP_ID) "
+               + " LEFT JOIN C_Currency CURR "
+               + " ON (BSL.C_CURRENCY_ID=CURR.C_CURRENCY_ID) "
+               + " INNER JOIN AD_ClientInfo CINFO  "
+               + " ON (CINFO.AD_CLIENT_ID =BSL.AD_CLIENT_ID)  "
+               + " INNER JOIN C_AcctSchema AC  "
+               + " ON (AC.C_ACCTSCHEMA_ID =CINFO.C_ACCTSCHEMA1_ID)  "
+               + " LEFT JOIN C_Currency BCURR  "
+               + " ON (AC.C_CURRENCY_ID =BCURR.C_CURRENCY_ID)  "
+               + " WHERE BS.ISACTIVE='Y' AND BS.C_BANKACCOUNT_ID= " + _cmbBankAccount +
+                 " AND BS.DOCSTATUS NOT IN ('VO','RE','CO','CL') AND BS.AD_CLIENT_ID=" + ctx.GetAD_Client_ID();
 
-            //+ " WHERE BS.ISACTIVE='Y' AND BS.C_BANKACCOUNT_ID= " + _cmbBankAccount + " AND BS.DOCSTATUS !='VO' AND BS.AD_CLIENT_ID=" + ctx.GetAD_Client_ID();
-            + " WHERE BS.ISACTIVE='Y' AND BS.C_BANKACCOUNT_ID= " + _cmbBankAccount + " AND BS.DOCSTATUS NOT IN ('VO','RE','CO','CL') AND BS.AD_CLIENT_ID=" + ctx.GetAD_Client_ID();
-
-            //if (ctx.GetAD_Org_ID() != 0)
             if (_bankOrg_ID > 0)
             {
                 _sql += " AND BS.AD_ORG_ID=" + _bankOrg_ID;
             }
 
+            // only string parameterized
+            List<SqlParameter> param = new List<SqlParameter>();
+
             if (_SEARCHREQUEST)
             {
-                _sql += " AND (UPPER(BP.NAME) LIKE UPPER('%" + _txtSearch + "%')"
-                        + " OR UPPER(BSL.DESCRIPTION) LIKE UPPER('%" + _txtSearch + "%')"
-                        + " OR UPPER(BS.NAME) LIKE UPPER('%" + _txtSearch + "%')"
-                        + " OR UPPER(BSL.StmtAmt) LIKE UPPER('%" + _txtSearch + "%'))";
-            }
+                //ODP.NET binds by position (BindByName is not set), so every placeholder needs its own parameter
+                //StmtAmt is numeric - cast it so PostgreSQL does not fail on upper(numeric)
+                _sql += @" AND (UPPER(BP.NAME) LIKE UPPER(@search1)
+                OR UPPER(BSL.DESCRIPTION) LIKE UPPER(@search2)
+                OR UPPER(BS.NAME) LIKE UPPER(@search3)
+                OR CAST(BSL.StmtAmt AS VARCHAR(255)) LIKE @search4)";
 
+                string _like = "%" + _txtSearch + "%";
+                param.Add(new SqlParameter("@search1", _like));
+                param.Add(new SqlParameter("@search2", _like));
+                param.Add(new SqlParameter("@search3", _like));
+                param.Add(new SqlParameter("@search4", _like));
+            }
 
             #region Check Total Pages Count
             int _totalPageCount = 0;
             int _totalRecordCount = 0;
-            //Applied MRole Check
+
             _sql = MRole.GetDefault(ctx).AddAccessSQL(_sql, "BSL", MRole.SQL_FULLYQUALIFIED, MRole.SQL_RO);
-            _totalRecordCount = Util.GetValueOfInt(DB.ExecuteScalar(_sql));
+
+            _totalRecordCount = Util.GetValueOfInt(DB.ExecuteScalar(_sql, param.ToArray(), null));
+
             _totalPageCount = Util.GetValueOfInt(Math.Ceiling((decimal)_totalRecordCount / _PAGESIZE));
-            #endregion Check Total Pages Count
+            #endregion
+
             return _totalPageCount;
         }
-
         /// <summary>
         /// /Get the Count of Payments or Invoices or Orders or CashJournal Lines 
         /// based on conditions
@@ -3615,6 +3684,7 @@ namespace VA012.Models
             //fetch the record count according to the BankAccount_Organization
             int bankCurr_ID = 0;
             int _bankOrg_ID = 0;
+            List<SqlParameter> parameters = new List<SqlParameter>();
             DataSet ds = DB.ExecuteDataset("SELECT C_CURRENCY_ID,AD_Org_ID FROM C_BankAccount WHERE C_BANKACCOUNT_ID=" + _accountID);
             if (ds != null && ds.Tables[0].Rows.Count > 0)
             {
@@ -3665,24 +3735,40 @@ namespace VA012.Models
                     {
                         StringBuilder sql = new StringBuilder();
                         String[] myStringArray = txtSearch.TrimStart(new Char[] { ' ', '=' }).Split(',');
+
                         if (myStringArray.Length > 0)
                         {
                             sql.Append(" AND UPPER(PAY.DocumentNo) IN ( ");
+
                             for (int z = 0; z < myStringArray.Length; z++)
                             {
                                 if (z != 0)
-                                { sql.Append(","); }
-                                sql.Append(" UPPER('" + myStringArray[z].Trim(new Char[] { ' ' }) + "')");
+                                {
+                                    sql.Append(",");
+                                }
+
+                                string paramName = "@doc" + z;
+                                sql.Append(" UPPER(" + paramName + ")");
+
+                                parameters.Add(new SqlParameter(paramName, myStringArray[z].Trim()));
                             }
+
                             sql.Append(")");
                             _sql += sql.ToString();
                         }
                     }
                     else
                     {
-                        _sql += " AND (UPPER(PAY.DOCUMENTNO) LIKE UPPER('%" + txtSearch + "%') " +
-                        "OR CAST(CASE WHEN(DT.DOCBASETYPE = 'ARR')  THEN ROUND(PAY.PAYAMT, NVL(BCURR.StdPrecision,2)) " +
-                        "WHEN (DT.DOCBASETYPE='APP')  THEN ROUND(PAY.PAYAMT,NVL(BCURR.StdPrecision,2))*-1  END AS VARCHAR(255)) LIKE '%" + txtSearch + "%')";
+                        //ODP.NET binds by position (BindByName is not set), so every placeholder needs its own parameter
+                        _sql += @" AND (UPPER(PAY.DOCUMENTNO) LIKE UPPER(@search1)
+                OR CAST(CASE WHEN(DT.DOCBASETYPE = 'ARR')
+                THEN ROUND(PAY.PAYAMT, NVL(BCURR.StdPrecision,2))
+                WHEN (DT.DOCBASETYPE='APP')
+                THEN ROUND(PAY.PAYAMT,NVL(BCURR.StdPrecision,2))*-1
+                END AS VARCHAR(255)) LIKE @search2)";
+
+                        parameters.Add(new SqlParameter("@search1", "%" + txtSearch + "%"));
+                        parameters.Add(new SqlParameter("@search2", "%" + txtSearch + "%"));
                     }
                 }
             }
@@ -3722,29 +3808,45 @@ namespace VA012.Models
                 }
                 if (!string.IsNullOrEmpty(txtSearch))
                 {
-                    //Rakesh(VA228):when search text contain "=" then serach with document no only
+                    //Rakesh(VA228):when search text contain "=" then search with document no only
                     if (txtSearch.Contains("="))
                     {
                         StringBuilder sql = new StringBuilder();
                         String[] myStringArray = txtSearch.TrimStart(new Char[] { ' ', '=' }).Split(',');
+
                         if (myStringArray.Length > 0)
                         {
                             sql.Append(" AND UPPER(INV.DocumentNo) IN ( ");
+
                             for (int z = 0; z < myStringArray.Length; z++)
                             {
                                 if (z != 0)
-                                { sql.Append(","); }
-                                sql.Append(" UPPER('" + myStringArray[z].Trim(new Char[] { ' ' }) + "')");
+                                {
+                                    sql.Append(",");
+                                }
+
+                                string paramName = "@doc" + z;
+                                sql.Append(" UPPER(" + paramName + ")");
+
+                                parameters.Add(new SqlParameter(paramName, myStringArray[z].Trim()));
                             }
+
                             sql.Append(")");
                             _sql += sql.ToString();
                         }
                     }
                     else
                     {
-                        _sql += " AND (UPPER(INV.DOCUMENTNO) LIKE UPPER('%" + txtSearch + "%') " +
-                            "OR  CAST(CASE WHEN(DT.DOCBASETYPE IN('ARI', 'APC')) THEN ROUND(PAY.DUEAMT, NVL(BCURR.StdPrecision,2)) " +
-                            "WHEN(DT.DOCBASETYPE IN('API', 'ARC')) THEN ROUND(PAY.DUEAMT, NVL(BCURR.StdPrecision,2))*-1 END AS VARCHAR(255))  LIKE '%" + txtSearch + "%')";
+                        //ODP.NET binds by position (BindByName is not set), so every placeholder needs its own parameter
+                        _sql += @" AND (UPPER(INV.DOCUMENTNO) LIKE UPPER(@search1)
+                OR CAST(CASE WHEN(DT.DOCBASETYPE IN('ARI', 'APC'))
+                THEN ROUND(PAY.DUEAMT, NVL(BCURR.StdPrecision,2))
+                WHEN(DT.DOCBASETYPE IN('API', 'ARC'))
+                THEN ROUND(PAY.DUEAMT, NVL(BCURR.StdPrecision,2))*-1
+                END AS VARCHAR(255)) LIKE @search2)";
+
+                        parameters.Add(new SqlParameter("@search1", "%" + txtSearch + "%"));
+                        parameters.Add(new SqlParameter("@search2", "%" + txtSearch + "%"));
                     }
                 }
                 //                //Check Schedule already mapped to payment
@@ -3798,28 +3900,41 @@ namespace VA012.Models
                 }
                 if (!string.IsNullOrEmpty(txtSearch))
                 {
-                    //Rakesh(VA228):when search text contain "=" then serach with document no only
+                    //Rakesh(VA228):when search text contain "=" then search with document no only
                     if (txtSearch.Contains("="))
                     {
                         StringBuilder sql = new StringBuilder();
                         String[] myStringArray = txtSearch.TrimStart(new Char[] { ' ', '=' }).Split(',');
+
                         if (myStringArray.Length > 0)
                         {
                             sql.Append(" AND UPPER(PAY.DocumentNo) IN ( ");
+
                             for (int z = 0; z < myStringArray.Length; z++)
                             {
                                 if (z != 0)
-                                { sql.Append(","); }
-                                sql.Append(" UPPER('" + myStringArray[z].Trim(new Char[] { ' ' }) + "')");
+                                {
+                                    sql.Append(",");
+                                }
+
+                                string paramName = "@doc" + z;
+                                sql.Append(" UPPER(" + paramName + ")");
+
+                                parameters.Add(new SqlParameter(paramName, myStringArray[z].Trim()));
                             }
+
                             sql.Append(")");
                             _sql += sql.ToString();
                         }
                     }
                     else
                     {
-                        _sql += " AND (UPPER(PAY.DOCUMENTNO) LIKE UPPER('%" + txtSearch + "%') " +
-                        "OR CAST(ROUND(PAY.GrandTotal,NVL(BCURR.StdPrecision,2)) AS VARCHAR(255))  LIKE '%" + txtSearch + "%')";
+                        //ODP.NET binds by position (BindByName is not set), so every placeholder needs its own parameter
+                        _sql += @" AND (UPPER(PAY.DOCUMENTNO) LIKE UPPER(@search1)
+                OR CAST(ROUND(PAY.GrandTotal, NVL(BCURR.StdPrecision,2)) AS VARCHAR(255)) LIKE @search2)";
+
+                        parameters.Add(new SqlParameter("@search1", "%" + txtSearch + "%"));
+                        parameters.Add(new SqlParameter("@search2", "%" + txtSearch + "%"));
                     }
                 }
             }
@@ -3856,34 +3971,46 @@ namespace VA012.Models
                     {
                         StringBuilder sql = new StringBuilder();
                         String[] myStringArray = txtSearch.TrimStart(new Char[] { ' ', '=' }).Split(',');
+
                         if (myStringArray.Length > 0)
                         {
                             sql.Append(" AND UPPER(CS.DocumentNo) IN ( ");
+
                             for (int z = 0; z < myStringArray.Length; z++)
                             {
                                 if (z != 0)
-                                { sql.Append(","); }
-                                sql.Append(" UPPER('" + myStringArray[z].Trim(new Char[] { ' ' }) + "')");
+                                {
+                                    sql.Append(",");
+                                }
+
+                                string paramName = "@doc" + z;
+                                sql.Append(" UPPER(" + paramName + ")");
+
+                                parameters.Add(new SqlParameter(paramName, myStringArray[z].Trim()));
                             }
+
                             sql.Append(")");
                             _sql += sql.ToString();
                         }
                     }
                     else
                     {
-                        _sql += " AND (UPPER(CS.DOCUMENTNO) LIKE UPPER('%" + txtSearch + "%') " +
-                        "OR CAST(ROUND(PAY.AMOUNT * -1,NVL(BCURR.StdPrecision,2)) AS VARCHAR(255)) LIKE '%" + txtSearch + "%')";
+                        //ODP.NET binds by position (BindByName is not set), so every placeholder needs its own parameter
+                        _sql += " AND (UPPER(CS.DOCUMENTNO) LIKE UPPER(@search1) " +
+                                "OR CAST(ROUND(PAY.AMOUNT * -1,NVL(BCURR.StdPrecision,2)) AS VARCHAR(255)) LIKE @search2)";
+
+                        parameters.Add(new SqlParameter("@search1", "%" + txtSearch + "%"));
+                        parameters.Add(new SqlParameter("@search2", "%" + txtSearch + "%"));
                     }
                 }
                 _sql += " ORDER BY CS.NAME";
             }
             //Applied Check MRole
             _sql = MRole.GetDefault(ctx).AddAccessSQL(_sql, "PAY", MRole.SQL_FULLYQUALIFIED, MRole.SQL_RO);
-            _totalRecordCount = Util.GetValueOfInt(DB.ExecuteScalar(_sql));
+            _totalRecordCount = Util.GetValueOfInt(DB.ExecuteScalar(_sql, parameters.ToArray(), null));
             _totalPageCount = Util.GetValueOfInt(Math.Ceiling((decimal)_totalRecordCount / _PAGESIZE));
             return _totalPageCount;
         }
-
         /// <summary>
         /// to get the data based on selected parameters from payment window
         /// </summary>
@@ -3908,7 +4035,7 @@ namespace VA012.Models
                 bankOrg_ID = Util.GetValueOfInt(ds.Tables[0].Rows[0]["AD_Org_ID"]);
             }
             //multiply rate 
-
+            List<SqlParameter> parameters = new List<SqlParameter>();
             string _sql = "";
             int _CountVA034 = Env.IsModuleInstalled("VA034_") ? 1 : 0;
 
@@ -3958,20 +4085,20 @@ namespace VA012.Models
                    + " THEN 'Y' "
                    + " ELSE 'N' "
                    + " END AS ISCONVERTED, "
-                   + " CASE WHEN NVL(BS.DocStatus, 'XX') IN ('RE', 'VO', 'XX') THEN 0 ELSE BSL.C_BANKSTATEMENTLINE_ID END AS C_BANKSTATEMENTLINE_ID, "
+                   + " CASE WHEN NVL(BSL.DocStatus, 'XX') IN ('RE', 'VO', 'XX') THEN 0 ELSE BSL.C_BANKSTATEMENTLINE_ID END AS C_BANKSTATEMENTLINE_ID, "
                     + "  CASE WHEN dt.docbasetype IN ('APP')   THEN 'Payment'   WHEN dt.docbasetype IN ('ARR')   THEN 'Receipt'   END AS PaymentType ,"
-                    + " BS.DocStatus AS DocStatus ,"
+                    + " BSL.DocStatus AS DocStatus ,"
                    + " PAY.TrxNo , PM.VA009_Name, pay.DateAcct,PAY.VA009_PAYMENTMETHOD_ID,PM.VA009_PaymentBaseType "
                     + " FROM C_Payment PAY "
                    + " LEFT JOIN C_BPartner BP "
                    + " ON (PAY.C_BPARTNER_ID =BP.C_BPARTNER_ID) "
 
-                   + " LEFT JOIN C_BankStatementLine BSL "
-                   + " ON (PAY.C_PAYMENT_ID =BSL.C_PAYMENT_ID) "
-
-                   + " LEFT JOIN C_BankStatement BS "
-                   + " ON (BS.C_BANKSTATEMENT_ID =BSL.C_BANKSTATEMENT_ID AND 'VO' <> NVL(BS.DocStatus, 'XX')) "
-
+                   + " LEFT JOIN (SELECT BSL_INNER.C_PAYMENT_ID,BSL_INNER.C_BANKSTATEMENTLINE_ID,BSL_INNER.C_BANKSTATEMENT_ID,"
+                   + " BS_INNER.DocStatus"
+                   +" FROM C_BankStatementLine BSL_INNER"
+                   +" INNER JOIN C_BankStatement BS_INNER ON"
+                   +" (BS_INNER.C_BANKSTATEMENT_ID = BSL_INNER.C_BANKSTATEMENT_ID"
+                   +" AND NVL(BS_INNER.DocStatus, 'XX') NOT IN ('VO', 'RE'))) BSL ON (PAY.C_PAYMENT_ID = BSL.C_PAYMENT_ID)"
 
                    + " LEFT JOIN C_BP_Group BPG "
                    + " ON (BP.C_BP_GROUP_ID=BPG.C_BP_GROUP_ID) "
@@ -4019,30 +4146,42 @@ namespace VA012.Models
                 }
                 if (!string.IsNullOrEmpty(txtSearch))
                 {
-                    //Rakesh(VA228):when search text contain "=" then serach with document no only
+                    //Rakesh(VA228):when search text contain "=" then search with document no only
                     if (txtSearch.Contains("="))
                     {
                         StringBuilder sql = new StringBuilder();
                         String[] myStringArray = txtSearch.TrimStart(new Char[] { ' ', '=' }).Split(',');
+
                         if (myStringArray.Length > 0)
                         {
-                            //_sql += " AND UPPER(t.DocumentNo) IN ( ";
                             sql.Append(" AND UPPER(PAY.DocumentNo) IN ( ");
+
                             for (int z = 0; z < myStringArray.Length; z++)
                             {
                                 if (z != 0)
-                                { sql.Append(","); }
-                                sql.Append(" UPPER('" + myStringArray[z].Trim(new Char[] { ' ' }) + "')");
+                                {
+                                    sql.Append(",");
+                                }
+
+                                string paramName = "@doc" + z;
+                                sql.Append(" UPPER(" + paramName + ")");
+
+                                parameters.Add(new SqlParameter(paramName, myStringArray[z].Trim()));
                             }
+
                             sql.Append(")");
                             _sql += sql.ToString();
                         }
                     }
                     else
                     {
-                        _sql += " AND (UPPER(PAY.DOCUMENTNO) LIKE UPPER('%" + txtSearch + "%') " +
-                        "OR CAST(CASE WHEN(DT.DOCBASETYPE = 'ARR')  THEN ROUND(PAY.PAYAMT, NVL(BCURR.StdPrecision,2)) " +
-                        "WHEN (DT.DOCBASETYPE='APP')  THEN ROUND(PAY.PAYAMT,NVL(BCURR.StdPrecision,2))*-1  END AS VARCHAR(255)) LIKE '%" + txtSearch + "%')";
+                        //ODP.NET binds by position (BindByName is not set), so every placeholder needs its own parameter
+                        _sql += " AND (UPPER(PAY.DOCUMENTNO) LIKE UPPER(@search1) " +
+                                "OR CAST(CASE WHEN(DT.DOCBASETYPE = 'ARR')  THEN ROUND(PAY.PAYAMT, NVL(BCURR.StdPrecision,2)) " +
+                                "WHEN (DT.DOCBASETYPE='APP')  THEN ROUND(PAY.PAYAMT,NVL(BCURR.StdPrecision,2))*-1  END AS VARCHAR(255)) LIKE @search2)";
+
+                        parameters.Add(new SqlParameter("@search1", "%" + txtSearch + "%"));
+                        parameters.Add(new SqlParameter("@search2", "%" + txtSearch + "%"));
                     }
                 }
                 //Order by DateAcct requirement given by ranvir
@@ -4144,25 +4283,38 @@ namespace VA012.Models
                     {
                         StringBuilder sql = new StringBuilder();
                         String[] myStringArray = txtSearch.TrimStart(new Char[] { ' ', '=' }).Split(',');
+
                         if (myStringArray.Length > 0)
                         {
                             sql.Append(" AND UPPER(INV.DocumentNo) IN ( ");
+
                             for (int z = 0; z < myStringArray.Length; z++)
                             {
                                 if (z != 0)
-                                { sql.Append(","); }
-                                sql.Append(" UPPER('" + myStringArray[z].Trim(new Char[] { ' ' }) + "')");
+                                {
+                                    sql.Append(",");
+                                }
+
+                                string paramName = "@doc" + z;
+                                sql.Append(" UPPER(" + paramName + ")");
+
+                                parameters.Add(new SqlParameter(paramName, myStringArray[z].Trim()));
                             }
+
                             sql.Append(")");
                             _sql += sql.ToString();
                         }
                     }
-                    else
-                    {
-                        _sql += " AND (UPPER(INV.DOCUMENTNO) LIKE UPPER('%" + txtSearch + "%') " +
-                            "OR  CAST(CASE WHEN(DT.DOCBASETYPE IN('ARI', 'APC')) THEN ROUND(PAY.DUEAMT, NVL(BCURR.StdPrecision,2)) " +
-                            "WHEN(DT.DOCBASETYPE IN('API', 'ARC')) THEN ROUND(PAY.DUEAMT, NVL(BCURR.StdPrecision,2))*-1 END AS VARCHAR(255)) LIKE '%" + txtSearch + "%')";
-                    }
+                }
+                else
+                {
+                    //ODP.NET binds by position (BindByName is not set), so every placeholder needs its own parameter
+                    _sql += " AND (UPPER(INV.DOCUMENTNO) LIKE UPPER(@search1) " +
+                            "OR CAST(CASE WHEN(DT.DOCBASETYPE IN('ARI', 'APC')) THEN ROUND(PAY.DUEAMT, NVL(BCURR.StdPrecision,2)) " +
+                            "WHEN(DT.DOCBASETYPE IN('API', 'ARC')) THEN ROUND(PAY.DUEAMT, NVL(BCURR.StdPrecision,2))*-1 END AS VARCHAR(255)) LIKE @search2)";
+
+                    parameters.Add(new SqlParameter("@search1", "%" + txtSearch + "%"));
+                    parameters.Add(new SqlParameter("@search2", "%" + txtSearch + "%"));
                 }
                 //                //Check Schedule already mapped to payment
                 //                _sql += @" AND PAY.C_INVOICEPAYSCHEDULE_ID NOT IN (SELECT NVL(C_INVOICEPAYSCHEDULE_ID,0)
@@ -4246,29 +4398,41 @@ namespace VA012.Models
                 }
                 if (!string.IsNullOrEmpty(txtSearch))
                 {
-                    //Rakesh(VA228):when search text contain "=" then serach with document no only
+                    //Rakesh(VA228):when search text contain "=" then search with document no only
                     if (txtSearch.Contains("="))
                     {
                         StringBuilder sql = new StringBuilder();
                         String[] myStringArray = txtSearch.TrimStart(new Char[] { ' ', '=' }).Split(',');
+
                         if (myStringArray.Length > 0)
                         {
-                            //_sql += " AND UPPER(t.DocumentNo) IN ( ";
                             sql.Append(" AND UPPER(PAY.DocumentNo) IN ( ");
+
                             for (int z = 0; z < myStringArray.Length; z++)
                             {
                                 if (z != 0)
-                                { sql.Append(","); }
-                                sql.Append(" UPPER('" + myStringArray[z].Trim(new Char[] { ' ' }) + "')");
+                                {
+                                    sql.Append(",");
+                                }
+
+                                string paramName = "@doc" + z;
+                                sql.Append(" UPPER(" + paramName + ")");
+
+                                parameters.Add(new SqlParameter(paramName, myStringArray[z].Trim()));
                             }
+
                             sql.Append(")");
                             _sql += sql.ToString();
                         }
                     }
                     else
                     {
-                        _sql += " AND (UPPER(PAY.DOCUMENTNO) LIKE UPPER('%" + txtSearch + "%') " +
-                        "OR CAST(ROUND(PAY.GrandTotal,NVL(BCURR.StdPrecision,2)) AS VARCHAR(255)) LIKE '%" + txtSearch + "%')";
+                        //ODP.NET binds by position (BindByName is not set), so every placeholder needs its own parameter
+                        _sql += " AND (UPPER(PAY.DOCUMENTNO) LIKE UPPER(@search1) " +
+                                "OR CAST(ROUND(PAY.GrandTotal,NVL(BCURR.StdPrecision,2)) AS VARCHAR(255)) LIKE @search2)";
+
+                        parameters.Add(new SqlParameter("@search1", "%" + txtSearch + "%"));
+                        parameters.Add(new SqlParameter("@search2", "%" + txtSearch + "%"));
                     }
                 }
                 //Change required by Ranvir Order by Date Account
@@ -4306,7 +4470,7 @@ namespace VA012.Models
                             WHEN 'R'
                             THEN 'Payment'
                             END AS PaymentType,
-                            BS.DocStatus AS DocStatus ,
+                            BSL.DocStatus AS DocStatus ,
                               ' '  as TrxNo , '' as VA009_Name, CS.DateAcct,0 as VA009_PAYMENTMETHOD_ID,'' as VA009_PaymentBaseType
                         FROM C_CashLine PAY 
                         INNER JOIN C_Cash CS
@@ -4315,10 +4479,14 @@ namespace VA012.Models
                         ON (chrg.c_charge_id=PAY.c_charge_id)
                         LEFT JOIN C_BPartner BP
                         ON (PAY.C_BPARTNER_ID =BP.C_BPARTNER_ID)
-                        LEFT JOIN C_BankStatementLine BSL 
-                         ON (PAY.C_CASHLINE_ID =BSL.C_CASHLINE_ID)
-                         LEFT JOIN C_BankStatement BS 
-                         ON (BS.C_BANKSTATEMENT_ID =BSL.C_BANKSTATEMENT_ID AND 'VO' <> NVL(BS.DocStatus, 'XX'))
+                        LEFT JOIN (SELECT 
+                                    BSL_INNER.C_CASHLINE_ID,
+                                    BSL_INNER.C_BANKSTATEMENTLINE_ID,
+                                    BSL_INNER.C_BANKSTATEMENT_ID,
+                                    BS_INNER.DocStatus
+                                  FROM C_BankStatementLine BSL_INNER
+                                  INNER JOIN C_BankStatement BS_INNER ON (BS_INNER.C_BANKSTATEMENT_ID = BSL_INNER.C_BANKSTATEMENT_ID
+                                    AND NVL(BS_INNER.DocStatus, 'XX') NOT IN ('VO', 'RE'))) BSL ON (PAY.C_CASHLINE_ID = BSL.C_CASHLINE_ID)
                         LEFT JOIN C_BP_Group BPG
                         ON (BP.C_BP_GROUP_ID=BPG.C_BP_GROUP_ID)
                         LEFT JOIN C_Currency CURR
@@ -4351,23 +4519,36 @@ namespace VA012.Models
                     {
                         StringBuilder sql = new StringBuilder();
                         String[] myStringArray = txtSearch.TrimStart(new Char[] { ' ', '=' }).Split(',');
+
                         if (myStringArray.Length > 0)
                         {
                             sql.Append(" AND UPPER(CS.DocumentNo) IN ( ");
+
                             for (int z = 0; z < myStringArray.Length; z++)
                             {
                                 if (z != 0)
-                                { sql.Append(","); }
-                                sql.Append(" UPPER('" + myStringArray[z].Trim(new Char[] { ' ' }) + "')");
+                                {
+                                    sql.Append(",");
+                                }
+
+                                string paramName = "@doc" + z;
+                                sql.Append(" UPPER(" + paramName + ")");
+
+                                parameters.Add(new SqlParameter(paramName, myStringArray[z].Trim()));
                             }
+
                             sql.Append(")");
                             _sql += sql.ToString();
                         }
                     }
                     else
                     {
-                        _sql += " AND (UPPER(CS.DOCUMENTNO) LIKE UPPER('%" + txtSearch + "%') " +
-                        "OR CAST(ROUND(PAY.AMOUNT * -1,NVL(BCURR.StdPrecision,2)) AS VARCHAR(255)) LIKE '%" + txtSearch + "%')";
+                        //ODP.NET binds by position (BindByName is not set), so every placeholder needs its own parameter
+                        _sql += " AND (UPPER(CS.DOCUMENTNO) LIKE UPPER(@search1) " +
+                                "OR CAST(ROUND(PAY.AMOUNT * -1,NVL(BCURR.StdPrecision,2)) AS VARCHAR(255)) LIKE @search2)";
+
+                        parameters.Add(new SqlParameter("@search1", "%" + txtSearch + "%"));
+                        parameters.Add(new SqlParameter("@search2", "%" + txtSearch + "%"));
                     }
                 }
                 //change required by Ranvir
@@ -4383,7 +4564,7 @@ namespace VA012.Models
             {
                 //Applied Check MRole
                 _sql = MRole.GetDefault(ctx).AddAccessSQL(_sql, "PAY", MRole.SQL_FULLYQUALIFIED, MRole.SQL_RO);
-                _ds = VIS.DBase.DB.ExecuteDatasetPaging(_sql, _paymentPageNo, _PAGESIZE);
+                _ds = VIS.DBase.DB.ExecuteDatasetPaging(_sql, parameters.ToArray(),null,_paymentPageNo, _PAGESIZE);
                 if (_ds != null)
                 {
                     for (int i = 0; i < _ds.Tables[0].Rows.Count; i++)
@@ -4490,7 +4671,6 @@ namespace VA012.Models
             }
             return _payments;
         }
-
         /// <summary>
         /// Get Statement Lines
         /// </summary>
@@ -4505,7 +4685,7 @@ namespace VA012.Models
         public List<StatementLineProp> LoadStatements(Ctx ctx, int _cmbBankAccount, int _statementPageNo, int _PAGESIZE, bool _SEARCHREQUEST, string _txtSearch, int RecOrUnRecComboVal)
         {
             string _sql = "";
-
+            List<SqlParameter> parameters = new List<SqlParameter>();
             Decimal result;
             _sql = "SELECT BS.NAME    AS STATEMENTNO, "
                                 + " CASE  "
@@ -4632,21 +4812,34 @@ namespace VA012.Models
             }
             if (_SEARCHREQUEST)
             {
-                _sql += " AND (UPPER(BP.NAME) LIKE UPPER('%" + _txtSearch + "%')"
-                        + " OR UPPER(BSL.DESCRIPTION) LIKE UPPER('%" + _txtSearch + "%')"
-                        + " OR UPPER(BS.NAME) LIKE UPPER('%" + _txtSearch + "%')"
-                        + " OR UPPER(BSL.TRXNO) LIKE UPPER('%" + _txtSearch + "%')";
+                //ODP.NET binds by position (BindByName is not set), so every placeholder needs its own parameter
+                _sql += " AND (UPPER(BP.NAME) LIKE UPPER(@search1)"
+                      + " OR UPPER(BSL.DESCRIPTION) LIKE UPPER(@search2)"
+                      + " OR UPPER(BS.NAME) LIKE UPPER(@search3)"
+                      + " OR UPPER(BSL.TRXNO) LIKE UPPER(@search4)";
+
+                string _like = "%" + _txtSearch + "%";
+                parameters.Add(new SqlParameter("@search1", _like));
+                parameters.Add(new SqlParameter("@search2", _like));
+                parameters.Add(new SqlParameter("@search3", _like));
+                parameters.Add(new SqlParameter("@search4", _like));
+
                 //VIS_427 Checked if search value is number/Decimal then only added these field for searching
                 if (decimal.TryParse(_txtSearch, out result))
                 {
-                    _sql += " OR BSL.StmtAmt=" + Util.GetValueOfDecimal(_txtSearch) + ""
-                    + " OR BSL.TrxAmt=" + Util.GetValueOfDecimal(_txtSearch) + "";
+                    _sql += " OR BSL.StmtAmt = @amt1"
+                          + " OR BSL.TrxAmt = @amt2";
+
+                    parameters.Add(new SqlParameter("@amt1", Util.GetValueOfDecimal(_txtSearch)));
+                    parameters.Add(new SqlParameter("@amt2", Util.GetValueOfDecimal(_txtSearch)));
                 }
+
                 _sql += ")";
             }
             //_sql += " ORDER BY BSL.StatementLineDate DESC, TO_NUMBER(REGEXP_SUBSTR(BS.NAME, '\\d+')) DESC , BSL.VA012_PAGE DESC , BSL.LINE DESC";
             _sql += " ORDER BY ( CASE  WHEN BS.DOCSTATUS='DR' THEN 1 ELSE 0 END) DESC, TO_NUMBER(REGEXP_SUBSTR(BS.NAME, '\\d+'), '999999999999') DESC , BSL.VA012_PAGE DESC , BSL.LINE DESC";
             List<StatementLineProp> _statements = new List<StatementLineProp>();
+            List<int> _confirmLineIDs = new List<int>();
             StatementLineProp _statement = null; // new StatementLineProp();//no use of this Object
             DataSet _ds = new DataSet();
             try
@@ -4654,7 +4847,7 @@ namespace VA012.Models
 
                 //Applied Check MRole
                 _sql = MRole.GetDefault(ctx).AddAccessSQL(_sql, "BSL", MRole.SQL_FULLYQUALIFIED, MRole.SQL_RO);
-                _ds = VIS.DBase.DB.ExecuteDatasetPaging(_sql, _statementPageNo, _PAGESIZE);
+                _ds = VIS.DBase.DB.ExecuteDatasetPaging(_sql,parameters.ToArray(),null, _statementPageNo, _PAGESIZE);
 
                 //_ds = DB.ExecuteDataset(_sql);
                 if (_ds != null)
@@ -4683,9 +4876,7 @@ namespace VA012.Models
                         {
                             if (Util.GetValueOfDecimal(_ds.Tables[0].Rows[i]["TRXAMOUNT"]).Equals(Util.GetValueOfDecimal(_ds.Tables[0].Rows[i]["STMTAMT"])))
                             {
-                                DB.ExecuteScalar($@"UPDATE C_BANKSTATEMENTLINE SET VA012_ISMATCHINGCONFIRMED='Y' 
-                                WHERE C_BANKSTATEMENTLINE_ID = { Util.GetValueOfInt(_ds.Tables[0].Rows[i]["C_BANKSTATEMENTLINE_ID"])} 
-                                AND NVL(TRXAMT, 0) = 0 AND NVL(C_Payment_ID , 0) = 0 AND NVL(C_CashLine_ID , 0) = 0");
+                                _confirmLineIDs.Add(Util.GetValueOfInt(_ds.Tables[0].Rows[i]["C_BANKSTATEMENTLINE_ID"]));
                             }
                         }
                         //not required 
@@ -4718,6 +4909,13 @@ namespace VA012.Models
                         //}
                         _statements.Add(_statement);
                     }
+                    // VA012: one UPDATE per 500 ids instead of one UPDATE per row while reading the list
+                    for (int c = 0; c < _confirmLineIDs.Count; c += 500)
+                    {
+                        DB.ExecuteScalar(@"UPDATE C_BANKSTATEMENTLINE SET VA012_ISMATCHINGCONFIRMED='Y' 
+                                WHERE C_BANKSTATEMENTLINE_ID IN (" + string.Join(",", _confirmLineIDs.Skip(c).Take(500)) + @") 
+                                AND NVL(TRXAMT, 0) = 0 AND NVL(C_Payment_ID , 0) = 0 AND NVL(C_CashLine_ID , 0) = 0");
+                    }
 
                 }
 
@@ -4736,7 +4934,6 @@ namespace VA012.Models
             }
             return _statements;
         }
-
         /// <summary>
         /// Get the Charge
         /// </summary>
@@ -4748,23 +4945,36 @@ namespace VA012.Models
         public List<ChargeProp> GetCharge(Ctx ctx, string searchText, string voucherType, int bankAcct)
         {
             List<ChargeProp> _lstcharge = new List<ChargeProp>();
-            //var _sql = "SELECT NAME,C_CHARGE_ID FROM C_CHARGE WHERE ISACTIVE='Y' AND AD_CLIENT_ID=" + ctx.GetAD_Client_ID() + " AND AD_ORG_ID=" + ctx.GetAD_Org_ID() + " AND UPPER(Name) like UPPER('%" + searchText + "%')";
-            //Bug639--  Get charge Name AS  Value_Name        
-            var _sql = "SELECT Value ||'_' ||Name AS Name,C_Charge_ID FROM C_Charge WHERE IsActive='Y' " +
-                       "AND (UPPER(Name) LIKE UPPER('%" + searchText + "%') OR UPPER(Value) LIKE UPPER('%" + searchText + "%'))";
-            //if the voucher Type not contra then hide those records which is belogns to Contra ChargeType
+            List<SqlParameter> parameters = new List<SqlParameter>();
+
+            var _sql = @"SELECT Value || '_' || Name AS Name, C_Charge_ID 
+                FROM C_Charge 
+                WHERE IsActive='Y'
+                AND (UPPER(Name) LIKE UPPER(@search)
+                OR UPPER(Value) LIKE UPPER(@search2))";
+
+            parameters.Add(new SqlParameter("@search", "%" + searchText + "%"));
+            parameters.Add(new SqlParameter("@search2", "%" + searchText + "%"));
+
             if (!string.IsNullOrEmpty(voucherType) && !voucherType.Equals("C"))
             {
-                _sql += " AND DTD001_ChargeType!='CON' ";
+                _sql += " AND DTD001_ChargeType != 'CON' ";
             }
-            //added Bank Check
+
             if (bankAcct > 0)
             {
-                int bnkOrg = Util.GetValueOfInt(DB.ExecuteScalar("SELECT AD_Org_ID FROM C_BankAccount WHERE IsActive='Y' AND C_BankAccount_ID=" + bankAcct));
-                _sql += " AND AD_Org_ID IN(0, " + bnkOrg + ")";
+                int bnkOrg = Util.GetValueOfInt(
+                    DB.ExecuteScalar("SELECT AD_Org_ID FROM C_BankAccount WHERE IsActive='Y' AND C_BankAccount_ID=" + bankAcct)
+                );
+
+                _sql += " AND AD_Org_ID IN (0, @bnkOrg)";
+                parameters.Add(new SqlParameter("@bnkOrg", bnkOrg));
             }
+
             _sql = MRole.GetDefault(ctx).AddAccessSQL(_sql, "C_Charge", MRole.SQL_FULLYQUALIFIED, MRole.SQL_RO);
-            DataSet ds = DB.ExecuteDataset(_sql);
+
+            DataSet ds = DB.ExecuteDataset(_sql, parameters.ToArray());
+
             if (ds != null && ds.Tables[0].Rows.Count > 0)
             {
                 for (int i = 0; i < ds.Tables[0].Rows.Count; i++)
@@ -4775,7 +4985,35 @@ namespace VA012.Models
                     _lstcharge.Add(_chrg);
                 }
             }
+
             return _lstcharge;
+        }
+
+        /// <summary>
+        /// Check whether Charge is restricted as difference type when the invoice schedule amount is more than
+        /// the statement amount. Reads system config VA012_RESTRICT_CHARGE (Y = restricted); the most specific
+        /// row (tenant, then organization) wins. No row or any other value = Charge allowed.
+        /// </summary>
+        /// <param name="ctx">Context</param>
+        /// <returns>true when restricted</returns>
+        public bool IsChargeRestricted(Ctx ctx)
+        {
+            string sql = @"SELECT Value FROM AD_SysConfig WHERE IsActive = 'Y' AND Name = @name
+                            AND AD_Client_ID IN (0, @clientID) AND AD_Org_ID IN (0, @orgID)";
+            sql = MRole.GetDefault(ctx).AddAccessSQL(sql, "AD_SysConfig", MRole.SQL_FULLYQUALIFIED, MRole.SQL_RO);
+            sql += " ORDER BY AD_Client_ID DESC, AD_Org_ID DESC";
+
+            SqlParameter[] param = new SqlParameter[3];
+            param[0] = new SqlParameter("@name", "VA012_RESTRICT_CHARGE");
+            param[1] = new SqlParameter("@clientID", ctx.GetAD_Client_ID());
+            param[2] = new SqlParameter("@orgID", ctx.GetAD_Org_ID());
+
+            DataSet ds = DB.ExecuteDataset(sql, param);
+            if (ds != null && ds.Tables.Count > 0 && ds.Tables[0].Rows.Count > 0)
+            {
+                return "Y".Equals(Util.GetValueOfString(ds.Tables[0].Rows[0]["Value"]).Trim().ToUpper());
+            }
+            return false;
         }
 
         /// <summary>
@@ -4817,9 +5055,28 @@ namespace VA012.Models
             {
                 docBaseType = "ARR";
             }
+
             //Used Order By clause and DESC command to get the C_DocType_ID for non zero AD_Org_ID
             //not required MIN() aggregate func handled for to run in POSTGRE SQL also
-            return Util.GetValueOfInt(DB.ExecuteScalar("SELECT  dt.c_doctype_id FROM C_DocType dt INNER JOIN C_DocBaseType dbt ON (dt.docbasetype=dbt.docbasetype) WHERE dbt.docbasetype='" + docBaseType + "' AND dt.IsActive = 'Y' AND (dt.ad_org_id = " + org_Id + " or  DT.ad_org_id = 0) AND dt.AD_Client_ID = " + ctx.GetAD_Client_ID() + " ORDER BY dt.AD_Org_ID DESC"));
+
+            string sql = @"SELECT dt.c_doctype_id 
+                   FROM C_DocType dt 
+                   INNER JOIN C_DocBaseType dbt 
+                   ON (dt.docbasetype = dbt.docbasetype) 
+                   WHERE dbt.docbasetype = @docBaseType 
+                   AND dt.IsActive = 'Y' 
+                   AND (dt.ad_org_id = @orgId OR dt.ad_org_id = 0) 
+                   AND dt.AD_Client_ID = @clientId 
+                   ORDER BY dt.AD_Org_ID DESC";
+
+            List<SqlParameter> parameters = new List<SqlParameter>
+    {
+        new SqlParameter("@docBaseType", docBaseType),
+        new SqlParameter("@orgId", org_Id),
+        new SqlParameter("@clientId", ctx.GetAD_Client_ID())
+    };
+
+            return Util.GetValueOfInt(DB.ExecuteScalar(sql, parameters.ToArray(),null));
         }
         public int GetCurrencyType()
         {
@@ -4955,8 +5212,12 @@ namespace VA012.Models
                         /*VIS_427 Bug ID 6484 02/05/2025 if transaction amount is smaller then set 
                          text amount with value of transaction amount in order to correct difference amount based
                         on difference tye selected by user*/
+                        /*Difference type Charge on an existing statement line with the schedule amount more than the statement
+                         amount: the payment settles the full schedule and the line charge (StmtAmt - TrxAmt) takes the difference*/
                         if (Math.Abs(_formData[0]._txtAmount) >
-                            Math.Abs(_formData[0]._txtTrxAmt))
+                            Math.Abs(_formData[0]._txtTrxAmt)
+                            || (_formData[0]._cmbDifferenceType == "CH" && _formData[0]._txtDifference != 0
+                                && _formData[0]._bankStatementLineID > 0))
                         {
                             _txtAmount = _txtTrxAmt;
                         }
@@ -6159,7 +6420,11 @@ namespace VA012.Models
             string _existingDocBaseType2 = "";
             if (_listToCheck != "")
             {
-                listToCheck = _listToCheck.Split(',');
+                listToCheck = _listToCheck
+     .Split(',')
+     .Select(id => id.Trim())
+     .Where(id => !string.IsNullOrEmpty(id))
+     .ToArray();
 
             }
             //            _sql = @"SELECT inv.C_BPARTNER_ID ,
@@ -6768,6 +7033,7 @@ namespace VA012.Models
         {
             string _sql = "";
             string _docBaseType = "";
+            //var ids = _invoiceID.Split(',').Select(id => int.Parse(id.Trim())).ToList();
             if (!string.IsNullOrEmpty(_invoiceID))
             {
                 _sql = @"SELECT DT.DOCBASETYPE
@@ -7424,49 +7690,67 @@ namespace VA012.Models
         /// <param name="WindowName">Names of window</param>
         /// <returns>AD_Window_ID</returns>
         /// <author>VIS_427</author>
-        public int GetWindowID(Ctx ct, string WindowName)
+        public int GetWindowID(Ctx ct, string windowName)
         {
             int window_Id = 0;
 
-            string[] windowArr = WindowName.Split(',');
-            string sql = "";
+            if (string.IsNullOrWhiteSpace(windowName))
+                return 0;
+
+            string[] windowArr = windowName.Split(',');
+
             foreach (string win in windowArr)
             {
                 if (string.IsNullOrWhiteSpace(win))
                     continue;
 
-                // Step 1: Check in VAS_ZoomScreenConfig
-                sql = $@"SELECT Value 
+                string trimmedWin = win.Trim();
+
+                // Step 1: Zoom config
+                string zoomSql = @"SELECT Value 
                            FROM VAS_ZoomScreenConfig 
-                           WHERE Name ={GlobalVariable.TO_STRING(win)} AND IsActive='Y'";
+                           WHERE Name = @Name AND IsActive='Y'";
 
-                string zoomName = Util.GetValueOfString(DB.ExecuteScalar(sql));
+                List<SqlParameter> zoomParams = new List<SqlParameter>();
+                zoomParams.Add(new SqlParameter("@Name", trimmedWin));
 
-                // Step 2: If found → get AD_Window_ID using Name
+                string zoomName = Util.GetValueOfString(
+                    DB.ExecuteScalar(zoomSql, zoomParams.ToArray(),null)
+                );
+
                 if (!string.IsNullOrEmpty(zoomName))
                 {
-                    sql = $@"SELECT AD_Window_ID 
-                           FROM AD_Window 
-                           WHERE Name ={GlobalVariable.TO_STRING(zoomName)} AND IsActive='Y'";
+                    string windowSql = @"SELECT AD_Window_ID 
+                                 FROM AD_Window 
+                                 WHERE Name = @Name AND IsActive='Y'";
 
-                    window_Id = Util.GetValueOfInt(DB.ExecuteScalar(sql));
+                    List<SqlParameter> winParams = new List<SqlParameter>();
+                    winParams.Add(new SqlParameter("@Name", zoomName));
+
+                    window_Id = Util.GetValueOfInt(
+                        DB.ExecuteScalar(windowSql, winParams.ToArray(),null)
+                    );
 
                     if (window_Id > 0)
                         break;
                 }
 
-                // Step 3: fallback → direct match from AD_Window
-                sql = $@"SELECT AD_Window_ID 
-                        FROM AD_Window 
-                        WHERE Name = {GlobalVariable.TO_STRING(win)} AND IsActive='Y'";
+                // Step 2: fallback
+                string fallbackSql = @"SELECT AD_Window_ID 
+                               FROM AD_Window 
+                               WHERE Name = @Name AND IsActive='Y'";
 
-                window_Id = Util.GetValueOfInt(DB.ExecuteScalar(sql));
+                List<SqlParameter> fallbackParams = new List<SqlParameter>();
+                fallbackParams.Add(new SqlParameter("@Name", trimmedWin));
 
+                window_Id = Util.GetValueOfInt(
+                    DB.ExecuteScalar(fallbackSql, fallbackParams.ToArray(),null)
+                );
 
-                // IMPORTANT: break as soon as value found
                 if (window_Id > 0)
                     break;
             }
+
             return window_Id;
         }
 

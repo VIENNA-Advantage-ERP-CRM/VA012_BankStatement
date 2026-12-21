@@ -125,6 +125,9 @@
         var _divCheckDate = null;
         var _txtSearch = null;
         var _btnSearch = null;
+        // VA012: in-flight guards to prevent duplicate data on rapid search clicks
+        var _isStatementSearching = false;
+        var _isPaymentSearching = false;
         var _btnMore = null;
         var _divMore = null;
         var _btnAmount = null;
@@ -132,6 +135,7 @@
         var _btnOut = null;
         var _statementPageCount = 0;
         var _paymentPageCount = 0;
+        var _isPaymentPaging = false;   // VA012: guards async page-count check on scroll
         var _lookupOrder = null;
         var $_ctrlOrder = null;
         var _orderSelectedVal = null;
@@ -199,6 +203,8 @@
         //Rakesh(VA228):Varibales declared on 23/Sep/2021
         var _BPSearchControl = _txtSearchPayment = _btnSearchPayment = null;
         var _CountVA034 = 0;
+        //System config VA012_RESTRICT_CHARGE = Y: no Charge when the invoice schedule amount is more than the statement amount
+        var _restrictCharge = false;
         var _EftCheckNo = null, _DsPaymentMethod = null;
         //VA230:Trx Org variables
         var _divTrxOrg = null, _ctrlTrxOrg = null, $_ctrlTrxOrg = null, _trxOrgSelectedVal = null, _OverrideAutoCheck = false;
@@ -216,6 +222,7 @@
         this.Initialize = function () {
             //Rakesh:Get VA034 module
             _CountVA034 = VIS.dataContext.getJSONData(VIS.Application.contextUrl + "VA012/BankStatement/GetModulePrefix", { prefix: "VA034_" });
+            _restrictCharge = VIS.Utility.Util.getValueOfInt(VIS.dataContext.getJSONData(VIS.Application.contextUrl + "VA012/BankStatement/IsChargeRestricted", null)) > 0;
             loadRoot(loadFunctions.loadFormDesign());
             _txtTrxAmt.addVetoableChangeListener(this);
             _txtTaxAmount.addVetoableChangeListener(this);
@@ -371,11 +378,15 @@
                 childDialogs.prepayOrderDialog();
             });
             _btnSearch.on(VIS.Events.onTouchStartOrClick, function () {
+                // VA012: ignore repeat clicks while a previous statement search is still running
+                if (_isStatementSearching) return;
+                _isStatementSearching = true;
+                _btnSearch.addClass('va012-disabled').css('pointer-events', 'none');
 
                 if (_txtSearch.val() != null && _txtSearch.val() != "") {
                     _SEARCHREQUEST = true;
                     _statementLinesList = [];
-                    //VIS_427 Cleared the array 
+                    //VIS_427 Cleared the array
                     BankStatementLine_ID = [];
                     _lstStatement.html("");
                     _statementPageNo = 1;
@@ -392,7 +403,7 @@
                 else {
                     _statementLinesList = [];
                     _lstStatement.html("");
-                    //VIS_427 Cleared the array 
+                    //VIS_427 Cleared the array
                     BankStatementLine_ID = [];
                     _statementPageNo = 1;
                     childDialogs.loadStatement(_statementID);
@@ -406,11 +417,15 @@
             });
             _txtSearch.keypress(function (e) {
                 if (e.which == 13) {
+                    // VA012: same in-flight guard for Enter key
+                    if (_isStatementSearching) return;
+                    _isStatementSearching = true;
+                    _btnSearch.addClass('va012-disabled').css('pointer-events', 'none');
 
                     if (_txtSearch.val() != null && _txtSearch.val() != "") {
                         _SEARCHREQUEST = true;
                         _statementLinesList = [];
-                        //VIS_427 Cleared the array 
+                        //VIS_427 Cleared the array
                         BankStatementLine_ID = [];
                         _lstStatement.html("");
                         _statementPageNo = 1;
@@ -427,7 +442,7 @@
                     else {
                         _statementLinesList = [];
                         _lstStatement.html("");
-                        //VIS_427 Cleared the array 
+                        //VIS_427 Cleared the array
                         BankStatementLine_ID = [];
                         _statementPageNo = 1;
                         childDialogs.loadStatement(_statementID);
@@ -712,11 +727,19 @@
             //Rakesh(VA228):Bind SearchControl valuechanged event
             _BPSearchControl.fireValueChanged = loadFunctions.loadDataOnBPChanged;
             _btnSearchPayment.on(VIS.Events.onTouchStartOrClick, function () {
+                // VA012: ignore repeat clicks while a previous payment search is still running
+                if (_isPaymentSearching) return;
+                _isPaymentSearching = true;
+                _btnSearchPayment.addClass('va012-disabled').css('pointer-events', 'none');
                 //VA230:Load only middle grid payment/prepay order/invoiceschedule/contra data
                 loadFunctions.loadAndResetPaymentData();
             });
             _txtSearchPayment.keypress(function (e) {
                 if (e.which == 13) {
+                    // VA012: same in-flight guard for Enter key
+                    if (_isPaymentSearching) return;
+                    _isPaymentSearching = true;
+                    _btnSearchPayment.addClass('va012-disabled').css('pointer-events', 'none');
                     //VA230:Load only middle grid payment/prepay order/invoiceschedule/contra data
                     loadFunctions.loadAndResetPaymentData();
                 }
@@ -1704,7 +1727,7 @@
             SetBankAccountOrganizationInContext: function (orgId) {
                 VIS.Env.getCtx().setContext($self.windowNo, "BankAccount_Org_ID", orgId);
             },
-            LoadPaymentsPages: function (_accountID, _paymentMethodID, _transactionType) {
+            LoadPaymentsPages: function (_accountID, _paymentMethodID, _transactionType, _onDone) {
                 if (_txtSearch.val() != null && _txtSearch.val() != "") {
                     _SEARCHREQUEST = true;
                 }
@@ -1717,7 +1740,7 @@
                     type: "GET",
                     datatype: "json",
                     contentType: "application/json; charset=utf-8",
-                    async: false,
+                    async: typeof _onDone === "function",   // sync only for legacy callers without a callback
                     data: ({ _accountID: _accountID, _paymentPageNo: _paymentPageNo, _PAGESIZE: _paymentPAGESIZE, _paymentMethodID: _paymentMethodID, _transactionType: _transactionType, businessPartnerId: _BPSearchControl.value, txtSearch: _txtSearchPayment.val() }),
                     success: function (data) {
                         if (data != null && data != "") {
@@ -1725,6 +1748,11 @@
                             _paymentPageCount = JSON.parse(data);
                         }
                     },
+                    complete: function () {
+                        if (typeof _onDone === "function") {
+                            _onDone();
+                        }
+                    }
                 })
             },
             /**
@@ -1764,23 +1792,44 @@
                                     callbackloadPayments(data);
                                     busyIndicator($(_paymentLists), false, "inherit");
                                 }
+                                // VA012: release in-flight guard for payment search
+                                _isPaymentSearching = false;
+                                if (_btnSearchPayment) _btnSearchPayment.removeClass('va012-disabled').css('pointer-events', '');
                             },
                             error: function () {
                                 busyIndicator($(_paymentLists), false, "inherit");
+                                // VA012: release in-flight guard for payment search
+                                _isPaymentSearching = false;
+                                if (_btnSearchPayment) _btnSearchPayment.removeClass('va012-disabled').css('pointer-events', '');
                             }
                         });
                     }, 2);
                 }
+                else {
+                    // VA012: no account selected — nothing to fetch, release in-flight guard
+                    _isPaymentSearching = false;
+                    if (_btnSearchPayment) _btnSearchPayment.removeClass('va012-disabled').css('pointer-events', '');
+                }
                 function callbackloadPayments(data) {
                     data = $.parseJSON(data);
+                    var _prevCount = storepaymentdata.length;
                     if (data.length > 0) {
                         storepaymentdata = storepaymentdata.concat(data);
                     }
                     data = storepaymentdata;
                     var _PaymentsHTML = "";
-                    _lstPayments.html(""); //To Clear the Payment grid
+                    var _allPaymentsHTML = "";
+                    // VA012: render only the newly fetched page when the grid still holds the previous pages;
+                    // otherwise (grid cleared elsewhere) rebuild everything as before.
+                    var _startIdx = 0;
+                    if (_prevCount > 0 && _lstPayments.children().length === _prevCount) {
+                        _startIdx = _prevCount;
+                    }
+                    else {
+                        _lstPayments.html(""); //To Clear the Payment grid
+                    }
                     if (data != null && data.length > 0) {
-                        for (var i = 0; i < data.length; i++) {
+                        for (var i = _startIdx; i < data.length; i++) {
                             var dateAcc = new Date(data[i].DateAcct).toLocaleDateString();
                             var status = "va012-red-color";
 
@@ -1954,8 +2003,10 @@
                             //    + '</div>'
                             //    + '<!-- end of drag-no-drag -->';
 
-                            _lstPayments.append(_PaymentsHTML);
+                            _allPaymentsHTML += _PaymentsHTML;
                         }
+                        // VA012: single DOM write instead of one append (and reflow) per row
+                        _lstPayments.append(_allPaymentsHTML);
                     }
                     _sql = null;
                     loadFunctions.setPaymentListHeight();
@@ -2006,20 +2057,28 @@
                     //if (_paymentPageCount != 1) {
                     //_paymentPAGESIZE = _PAGESIZE * _paymentPageSizeInc;
 
-                    loadFunctions.LoadPaymentsPages(_cmbBankAccount.val(), _cmbSearchPaymentMethod.val(), _cmbTransactionType.val());
-                    if (_paymentPageNo < _paymentPageCount) {
-                        /*VIS_427 If New record is inserted and pageNo is not equal to 1 then
-                        changed page number to 1 so that records get refreshed properly*/
-                        if (IsNewRecordInserted && _paymentPageNo != 1) {
-                            _paymentPageNo = 1;
-                            IsNewRecordInserted = false;
-                        }
-                        else {
-                            _paymentPageNo++;
-                        }
-                        //_paymentPageSizeInc++;
-                        loadFunctions.loadPayments(_cmbBankAccount.val(), _cmbSearchPaymentMethod.val(), _cmbTransactionType.val(), _statementDate.val());
+                    // VA012: page-count check is async and guarded, so repeated scroll events at the bottom
+                    // neither freeze the UI nor queue duplicate page loads
+                    if (_isPaymentPaging) {
+                        return;
                     }
+                    _isPaymentPaging = true;
+                    loadFunctions.LoadPaymentsPages(_cmbBankAccount.val(), _cmbSearchPaymentMethod.val(), _cmbTransactionType.val(), function () {
+                        _isPaymentPaging = false;
+                        if (_paymentPageNo < _paymentPageCount) {
+                            /*VIS_427 If New record is inserted and pageNo is not equal to 1 then
+                            changed page number to 1 so that records get refreshed properly*/
+                            if (IsNewRecordInserted && _paymentPageNo != 1) {
+                                _paymentPageNo = 1;
+                                IsNewRecordInserted = false;
+                            }
+                            else {
+                                _paymentPageNo++;
+                            }
+                            //_paymentPageSizeInc++;
+                            loadFunctions.loadPayments(_cmbBankAccount.val(), _cmbSearchPaymentMethod.val(), _cmbTransactionType.val(), _statementDate.val());
+                        }
+                    });
                     //}
 
                 }
@@ -2037,7 +2096,8 @@
                 }
             },
             dragPayments: function () {
-                _lstPayments.find(".va012-mid-data-wrap").draggable({
+                // VA012: skip rows already initialised on earlier pages
+                _lstPayments.find(".va012-mid-data-wrap").not(".ui-draggable").draggable({
 
                     start: function (event, ui) {
                         ui.helper.addClass('va012-dragging');
@@ -3746,7 +3806,8 @@
                                         type: "GET",
                                         datatype: "json",
                                         contentType: "application/json; charset=utf-8",
-                                        async: false,
+                                        // VA012: async so the busy indicator animates and the browser stays responsive during import
+                                        async: true,
                                         data: ({ _path: _path, _filename: _filename, _bankaccount: _bankaccount, _bankAccountCurrency: _currencyId, _statementno: _statementno, _statementClassName: _statementClassName, _statementCharges: _statementCharges, statementDate: STAT_statementDate.val(), IsStatementDateAsAccountDate: _IsStatementDateAsAccountDate }),
                                         success: function (result) {
 
@@ -3937,9 +3998,15 @@
                                     callbackloadStatement(data);
                                     busyIndicator($(_lstStatement), false, "inherit");
                                 }
+                                // VA012: release in-flight guard for statement search
+                                _isStatementSearching = false;
+                                if (_btnSearch) _btnSearch.removeClass('va012-disabled').css('pointer-events', '');
                             },
                             error: function () {
                                 busyIndicator($(_lstStatement), false, "inherit");
+                                // VA012: release in-flight guard for statement search
+                                _isStatementSearching = false;
+                                if (_btnSearch) _btnSearch.removeClass('va012-disabled').css('pointer-events', '');
                             }
                         })
                     }, 2);
@@ -3947,6 +4014,7 @@
                     function callbackloadStatement(data) {
                         data = $.parseJSON(data);
                         var _StatementsHTML = "";
+                        var _allStatementsHTML = "";
 
 
                         if (data != null && data.length > 0) {
@@ -4128,9 +4196,11 @@
                                         + '</div>'
                                         + '<!-- end of right-data-wrap -->';
                                 }
-                                _lstStatement.append(_StatementsHTML);
+                                _allStatementsHTML += _StatementsHTML;
 
                             }
+                            // VA012: single DOM write instead of one append (and reflow) per row
+                            _lstStatement.append(_allStatementsHTML);
                         }
                         _sql = null;
 
@@ -4138,6 +4208,11 @@
                         loadFunctions.dropPayments();
 
                     }
+                }
+                else {
+                    // VA012: no bank account selected — release in-flight guard
+                    _isStatementSearching = false;
+                    if (_btnSearch) _btnSearch.removeClass('va012-disabled').css('pointer-events', '');
                 }
             },
             setStatementListHeight: function () {
@@ -5661,7 +5736,29 @@
                     _txtCurrency.trigger('change');
                 });
                 $_formNewRecord.hide();
-                _cmbVoucherMatch.on('change', function () {
+                /*Clear Contra type and the values that depend on it (cash book, transfer type, cheque no., cash journal line)*/
+                function clearContraValues() {
+                    _cmbContraType.prop('selectedIndex', 0);
+                    _cmbCashBook.prop('selectedIndex', 0);
+                    _cmbTransferType.prop('selectedIndex', 0);
+                    _txtCheckNo.val("");
+                    clearContraCashLine();
+                }
+                /*Clear the cash journal line selected for Contra (Cash to Bank)*/
+                function clearContraCashLine() {
+                    if (VIS.Utility.Util.getValueOfInt(_cashLineSelectedVal) != 0 || VIS.Utility.Util.getValueOfInt($_ctrlCashLine.value) != 0) {
+                        _cashLineSelectedVal = 0;
+                        $_ctrlCashLine.setValue();
+                    }
+                    $_ctrlCashLine.getControl().removeClass("va012-mandatory");
+                    $('#Ast_CashJournalLine_' + $self.windowNo).hide();
+                }
+
+                _cmbVoucherMatch.on('change', function (e) {
+                    //user changed Voucher/Match (not a trigger from the form): earlier Contra values no longer apply
+                    if (e && e.originalEvent) {
+                        clearContraValues();
+                    }
 
                     if (_cmbVoucherMatch.val() == "M") {
                         //after select or drag the transaction used if do change _cmbVoucherMatch as Voucher then reset the Values which are selected earlier
@@ -5885,7 +5982,9 @@
                         //hide Payment Method
                         _divPaymentMethod.hide();
                         //get the Amount in standard format
-                        if (convertAmtCulture(_txtDifference.getControl().val()) == 0) {
+                        //Bank to Bank keeps Voucher No, Charge and Tax (they belong to it), e.g. when a saved line is opened with Edit
+                        if (convertAmtCulture(_txtDifference.getControl().val()) == 0
+                            && VIS.Utility.Util.getValueOfString(_cmbContraType.val()) != "BB") {
 
                             _divVoucherNo.find("*").prop("disabled", true);
                             _divCharge.find("*").prop("disabled", true);
@@ -5988,7 +6087,22 @@
                     loadFunctions.setPaymentListHeight();
                 });
 
-                _cmbContraType.on('change', function () {
+                _cmbContraType.on('change', function (e) {
+                    //user changed Contra type (not a trigger from the form): clear the values of the earlier Contra type
+                    if (e && e.originalEvent) {
+                        if (_cmbContraType.val() != "CB") {
+                            //cash journal line belongs to Cash to Bank only
+                            clearContraCashLine();
+                        }
+                        if (_cmbContraType.val() != "BB" && _cmbDifferenceType.val() != "CH") {
+                            //charge and tax belong to Bank to Bank (or to a Charge difference)
+                            _cmbCharge.prop('selectedIndex', 0);
+                            _txtCharge.attr('chargeid', 0);
+                            _txtCharge.val("");
+                            _cmbTaxRate.prop('selectedIndex', 0);
+                            _txtTaxAmount.setValue(0);
+                        }
+                    }
                     //when change _cmbContraType as CB then remove mandatory class else mandatory
                     if (_cmbContraType.val() != null && _cmbContraType.val() != "" && _cmbContraType.val() != 0) {
                         _cmbContraType.removeClass("va012-mandatory");
@@ -6899,9 +7013,11 @@
                                         _cmbDifferenceType.val("0").prop('selected', true);
                                     }
                                 }
-                                /*VIS_427 Bug ID 6484 02/05/2025 if the statment amount is 
+                                /*VIS_427 Bug ID 6484 02/05/2025 if the statment amount is
                                  less then invoice schedule amount then disable the check option*/
-                                else if (_scheduleList.length > 0 && $_formNewRecord.attr("data-uid") != 0 && Math.abs(convertAmtCulture(_txtTrxAmt.getControl().val())) > Math.abs(convertAmtCulture(_txtAmount.getControl().val()))) {
+                                /*Charge is allowed when the invoice schedule amount is more than the statement amount,
+                                 unless system config VA012_RESTRICT_CHARGE = Y restricts it*/
+                                else if (_restrictCharge && _scheduleList.length > 0 && $_formNewRecord.attr("data-uid") != 0 && Math.abs(convertAmtCulture(_txtTrxAmt.getControl().val())) > Math.abs(convertAmtCulture(_txtAmount.getControl().val()))) {
                                     _cmbDifferenceType.find("option[value=CH]").prop('disabled', true);
                                     _cmbDifferenceType.prop('selectedIndex', 0);
                                     _cmbCharge.prop('selectedIndex', 0);
